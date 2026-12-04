@@ -15,6 +15,14 @@ At the prompt you can also type `help`, `run file.lm`, `--sandbox`, `-no-timeout
 
 **Warning:** without `--sandbox`, scripts can create, overwrite and move your real files.
 
+## Window
+
+```
+python3 langmix_window.py
+```
+
+Needs Tkinter, and `langmix.py` in the same folder. It has Run, Check (syntax only), Stop, Help, Open and Save buttons.
+
 ## Example
 
 ```
@@ -77,9 +85,32 @@ File paths must be full paths. There are no imports.
 
 **Conditions:** `== != < > <= >= and or not` (there is no `True`)
 
+## Pipes
+
+Send what a command prints (or its result, if it prints nothing) into a variable.
+
+```
+Log ("one") > x       "replaces x"
+Log ("two") >> x      "adds a new line to x"
+math.add (2, 3) | y   "| works the same as >"
+```
+
+## Math
+
+`math.add`, `math.sub`, `math.mul`, `math.div`, `math.mod`, `math.pow`, `math.min` and `math.max` take two numbers. `math.sqrt`, `math.abs`, `math.floor`, `math.ceil` and `math.round` take one.
+
 ## OVERFLOW
 
 `OVERFLOW` is a read-only global variable. `mod` adds one for every wrap (`37 mod 7` adds 5). A call nested more than 100 deep is skipped and adds 1.
+
+## WORD_COUNT
+
+A read-only global variable: the number of words in the most recently updated variable.
+
+```
+set (s) {"I like sealions"}
+Log (WORD_COUNT) "prints 3"
+```
 
 ## Errors
 
