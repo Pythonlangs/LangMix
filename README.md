@@ -79,7 +79,7 @@ Capitals don't matter in commands. They do matter in your own names.
 | `end` or `end.terminate` | Exits |
 | `end.epcode(7)` | Exits with an End Process Code (0 to 255) |
 
-File paths must be full paths. There are no imports.
+File paths must be full paths. The only module is `Sysdata`.
 
 **Math:** `+ - * / mod`
 
@@ -98,6 +98,36 @@ math.add (2, 3) | y   "| works the same as >"
 ## Math
 
 `math.add`, `math.sub`, `math.mul`, `math.div`, `math.mod`, `math.pow`, `math.min` and `math.max` take two numbers. `math.sqrt`, `math.abs`, `math.floor`, `math.ceil` and `math.round` take one.
+
+## Lists
+
+Places start at 0. Without a list name, a command uses the most recently updated list.
+
+```
+set.list (pets) {"cat", "dog"}
+list.add (0) {"sealion"}          "at the start"
+list.add (pets, 3) {"fish"}       "at the end of 3 items"
+list.overwrite (pets, 1) {"lion"}
+list.rm (pets, 0)
+Log (pets)                        "prints [lion, dog, fish]"
+Log (list.get (pets, 0), list.length (pets))
+```
+
+## sleepy.stop
+
+Ends a `sleepy` wait that is running now. A script can't run another line while it waits, so type `sleepy.stop` and press Enter in the terminal during the wait (not available on every system), or use the `sleepy.stop` button in the window. As a script line it does nothing.
+
+## Get
+
+```
+get module "Sysdata"
+Log (Sysdata.os, Sysdata.date)    "also python, machine, cpus, time, folder"
+
+get repo                          "downloads the original LangMix repo"
+get github "https://github.com/Pythonlangs/HBin_inpython"
+```
+
+`get github` takes a link to a repository or a single file. Downloads go into a `downloads` folder, never overwrite anything and are never run automatically. Read downloaded code before running it.
 
 ## OVERFLOW
 

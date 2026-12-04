@@ -10,20 +10,25 @@ Flags go before the file name and can be combined.
 """
 import base64
 import hashlib
+import io
 import math
 import os
+import platform
 import random
 import re
 import shutil
 import sys
 import time
+import urllib.parse
+import urllib.request
+import zipfile
 
 SEALION_NOISES = ["ARF ARF", "AUGH AUGH AUGH", "OW OW OW", "ORT ORT",
                   "BWAAAARK", "AAAUUUGHHH"]
 GLOBALS = {"OVERFLOW", "WORD_COUNT"}
 RESERVED = {"set", "def", "sdef", "if", "else", "loop", "return", "end",
             "mod", "and", "or", "not", "inf", "Log", "sealion", "sleepy",
-            "input"}
+            "input", "get"}
 MAX_DEPTH = 100
 MAX_CALLS = 1_000_000      # function calls before CPU_OVERLOAD
 MAX_STEPS = 33_554_432     # loop turns + calls before STEPS_TOO_MUCH
@@ -43,6 +48,20 @@ MATH_OPS = {                # name: how many numbers it takes
     "math.mod": 2, "math.pow": 2, "math.min": 2, "math.max": 2,
     "math.sqrt": 1, "math.abs": 1, "math.floor": 1, "math.ceil": 1,
     "math.round": 1,
+}
+MAX_ITEMS = 10_000         # items in a list before FULL_RAM
+MAX_DOWNLOAD = 5_000_000   # bytes "get" will download or unpack
+ORIGINAL_REPO = "https://github.com/Pythonlangs/LangMix"
+GITHUB_HOSTS = ("github.com", "raw.githubusercontent.com", "codeload.github.com")
+LIST_OPS = ("list.add", "list.overwrite", "list.rm", "list.get", "list.length")
+SYSDATA = {
+    "os": platform.system,
+    "python": platform.python_version,
+    "machine": platform.machine,
+    "cpus": lambda: os.cpu_count() or 1,
+    "date": lambda: time.strftime("%Y-%m-%d"),
+    "time": lambda: time.strftime("%H:%M:%S"),
+    "folder": os.getcwd,
 }
 NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
 
@@ -86,6 +105,99 @@ def as_value(text):
     return fits(text)
 
 
+class LList(list):
+    """A LangMix list. It is never changed in place, only replaced."""
+    def __str__(self):
+        return "[" + ", ".join(str(v) for v in self) + "]"
+
+    __repr__ = __str__
+
+
+def make_list(items):
+    if any(isinstance(v, list) for v in items):
+        raise bad_value("a list cannot hold another list")
+    if len(items) > MAX_ITEMS or sum(len(str(v)) for v in items) > MAX_TEXT:
+        raise full_ram()
+    return LList(items)
+
+
+def github_address(link):
+    """Turn a GitHub link into (download address, name, is it a whole repo)."""
+    parts = urllib.parse.urlsplit(link.strip())
+    path = [p for p in parts.path.split("/") if p]
+    if parts.scheme != "https" or parts.netloc.lower() not in GITHUB_HOSTS[:2]:
+        raise LangError(0x05, "NOT_ALLOWED", "get only takes https GitHub links")
+    if any(urllib.parse.unquote(p) in (".", "..") for p in path) or len(path) < 2:
+        raise bad_value("that is not a repository or file link")
+    owner, repo = path[0], path[1].removesuffix(".git")
+    base = f"https://github.com/{owner}/{repo}"
+    if parts.netloc.lower() == "raw.githubusercontent.com":
+        return link.strip(), path[-1], False
+    if len(path) == 2:
+        return f"{base}/archive/HEAD.zip", repo, True
+    if path[2] == "tree" and len(path) == 4:
+        return f"{base}/archive/refs/heads/{path[3]}.zip", repo, True
+    if path[2] == "blob" and len(path) >= 5:
+        raw = "/".join([owner, repo] + path[3:])
+        return f"https://raw.githubusercontent.com/{raw}", path[-1], False
+    raise bad_value("use a link to a repository or to one file")
+
+
+def fetch(address):
+    request = urllib.request.Request(address, headers={"User-Agent": "LangMix"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as reply:
+            final = urllib.parse.urlsplit(reply.geturl())
+            if final.scheme != "https" or final.netloc.lower() not in GITHUB_HOSTS:
+                raise LangError(0x05, "NOT_ALLOWED", "the link left GitHub")
+            data = reply.read(MAX_DOWNLOAD + 1)
+    except (OSError, ValueError) as err:
+        raise LangError(0x04, "FILE_ERROR", f"download failed: {err}")
+    if len(data) > MAX_DOWNLOAD:
+        raise full_ram()
+    return data
+
+
+def free_name(folder, name):
+    """A path in folder that does not exist yet, so nothing is overwritten."""
+    stem, ext = os.path.splitext(name)
+    path, n = os.path.join(folder, name), 2
+    while os.path.lexists(path):
+        path, n = os.path.join(folder, f"{stem}-{n}{ext}"), n + 1
+    return path
+
+
+def save_download(data, name, is_repo, folder):
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", urllib.parse.unquote(name)).lstrip(".")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        target = free_name(folder, name or "download")
+        if not is_repo:
+            with open(target, "xb") as f:
+                f.write(data)
+            return os.path.abspath(target)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            files = [i for i in archive.infolist() if not i.is_dir()]
+            if sum(i.file_size for i in files) > MAX_DOWNLOAD or len(files) > 500:
+                raise full_ram()
+            unpack = []
+            for info in files:                 # check every name before writing
+                inside = info.filename.split("/")[1:]   # drop "repo-main/"
+                if not inside or any(p in ("", ".", "..") or "\\" in p or ":" in p
+                                     for p in inside):
+                    raise LangError(0x05, "NOT_ALLOWED", "unsafe file name in repo")
+                unpack.append((info, inside))
+            os.mkdir(target)
+            for info, inside in unpack:
+                path = os.path.join(target, *inside)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "xb") as f:
+                    f.write(archive.read(info))
+        return os.path.abspath(target)
+    except (OSError, zipfile.BadZipFile) as err:
+        raise LangError(0x04, "FILE_ERROR", str(err))
+
+
 class LoopEnd(Exception):
     pass
 
@@ -107,7 +219,8 @@ COMMANDS = {c.lower(): c for c in (
     "system.read", "system.write", "system.create", "system.create.data",
     "system.create.dir", "system.create.dir.data", "system.move",
     "random.range", "random.letter.range", "mod", "and", "or", "not", "inf",
-    "OVERFLOW", "WORD_COUNT", "sleepy", "sleepy.wake", "input", *STRING_OPS, *MATH_OPS)}
+    "OVERFLOW", "WORD_COUNT", "sleepy", "sleepy.wake", "input", *STRING_OPS, *MATH_OPS,
+    "set.list", "sleepy.stop", "get", *LIST_OPS)}
 
 
 class Parser:
@@ -316,6 +429,29 @@ class Parser:
             ms = self.expr()
             self.expect(")")
             body.append(("sleepy", ms))
+        elif w == "sleepy.stop":
+            self.i += len(w)
+            body.append(("sleep_stop",))
+        elif w == "set.list":
+            self.i += len(w)
+            self.expect("(")
+            var = self.name()
+            self.expect(")")
+            self.expect("{")
+            items = []
+            while not self.eat("}"):
+                items.append(self.expr())
+                self.eat(",")
+            body.append(("set", var, ("list", items)))
+        elif w in ("list.add", "list.overwrite", "list.rm"):
+            self.i += len(w)
+            var, place = self.list_target(w, True)
+            value = None
+            if w != "list.rm":
+                self.expect("{")
+                value = self.expr()
+                self.expect("}")
+            body.append(("list_change", w, var, place, value))
         elif w == "sleepy.wake":
             self.i += len(w)
             body.append(("wake",))
@@ -329,6 +465,22 @@ class Parser:
                 body.append(("expr", e))
         else:
             body.append(("expr", self.primary()))
+
+    def list_target(self, w, needs_place):
+        """(list, place) or just (place), which means the latest list."""
+        self.expect("(")
+        args = []
+        while not self.eat(")"):
+            args.append(self.expr())
+            self.eat(",")
+        wanted = 1 if needs_place else 0
+        var = None
+        if len(args) == wanted + 1 and args[0][0] == "var":
+            var = args.pop(0)[1]
+        if len(args) != wanted:
+            raise self.error(f"use {w} (list, place)" if needs_place
+                             else f"use {w} (list)")
+        return var, args[0] if args else None
 
     def if_rest(self):
         branches = [(self.cond(), self.block())]
@@ -424,6 +576,17 @@ class Parser:
         if w is None:
             raise self.error(f"unexpected '{self.s[self.i]}'")
         self.i += len(w)
+        if w in ("list.get", "list.length"):
+            var, place = self.list_target(w, w == "list.get")
+            return (w, var, place)
+        if w == "get":
+            kind = (self.word() or "").lower()
+            if kind not in ("module", "github", "repo"):
+                raise self.error('use get module "Sysdata", get github "link" or get repo')
+            self.i += len(kind)
+            return ("get", kind, None if kind == "repo" else self.expr())
+        if w.lower().startswith("sysdata."):
+            return ("sysdata", w.split(".", 1)[1].lower())
         if w == "system.read":
             return (w, self.raw("(", ")"))
         if w == "input":
@@ -481,7 +644,10 @@ class Runtime:
         self.steps = 0
         self.awake = False             # True after sleepy.wake
         self.latest = ""               # most recently updated value
+        self.interrupt = False         # set to end the current sleepy
         self.stopped = False           # set by the window's Stop button
+        self.modules = set()
+        self.last_list = None          # (variables, name) of the latest list
         self.pipes = []                # output being piped: [parts, length]
         self.sandbox = os.path.realpath("sandbox") if sandbox else None
         if self.sandbox:
@@ -502,6 +668,8 @@ class Runtime:
             raise LangError(0x0d, "GLOBAL_VAR_OVERWRITE", name)
         scopes[-1][0][name] = value
         self.latest = value
+        if isinstance(value, LList):
+            self.last_list = (scopes[-1][0], name)
 
     def tick(self):
         self.steps += 1
@@ -515,13 +683,80 @@ class Runtime:
         if self.deadline is not None and time.monotonic() > self.deadline:
             raise LangError(0x0b, "TIMEOUT")
 
+    def find_list(self, name, scopes):
+        if name is None:
+            if self.last_list is None:
+                raise bad_value("there is no list yet")
+            variables, name = self.last_list
+        else:
+            self.lookup(name, scopes)
+            variables = next((v for v, _ in reversed(scopes) if name in v), {})
+        if not isinstance(variables.get(name), LList):
+            raise bad_value(f"{name} is not a list")
+        return variables, name
+
+    def place(self, expr, last, scopes):
+        n = self.integer(self.eval(expr, scopes))
+        if not 0 <= n <= last:
+            raise bad_value(f"no place {n} in that list")
+        return n
+
+    def change_list(self, op, name, where, value, scopes):
+        new = None if value is None else self.eval(value, scopes)
+        variables, name = self.find_list(name, scopes)
+        items = list(variables[name])
+        last = len(items) if op == "list.add" else len(items) - 1
+        n = self.place(where, last, scopes)
+        if op == "list.add":
+            items.insert(n, new)
+        elif op == "list.overwrite":
+            items[n] = new
+        else:
+            del items[n]
+        variables[name] = self.latest = make_list(items)
+        self.last_list = (variables, name)
+
+    def get(self, kind, argument, scopes):
+        if kind == "module":
+            wanted = str(self.eval(argument, scopes))
+            if wanted.lower() != "sysdata":
+                raise undefined(f"module {wanted}")
+            self.modules.add("sysdata")
+            return ""
+        link = ORIGINAL_REPO if kind == "repo" else str(self.eval(argument, scopes))
+        address, name, is_repo = github_address(link)
+        self.check_time()
+        start = time.monotonic()
+        data = fetch(address)
+        folder = os.path.join(self.sandbox or os.getcwd(), "downloads")
+        saved = save_download(data, name, is_repo, folder)
+        if self.deadline is not None:  # downloading is not TIMEOUT
+            self.deadline += time.monotonic() - start
+        self.call("Log", [saved], scopes)  # say where it went; nothing is run
+        return saved
+
+    def wake_typed(self):
+        """True if "sleepy.stop" was typed while a script sleeps in a terminal."""
+        try:
+            if not sys.stdin.isatty():
+                return False
+            import select
+            if not select.select([sys.stdin], [], [], 0)[0]:
+                return False
+            return sys.stdin.readline().strip().lower() == "sleepy.stop"
+        except Exception:              # not every system can do this
+            return False
+
     def sleep(self, ms):
         if not isinstance(ms, (int, float)) or ms < 0:
             raise bad_value("sleepy needs a number of milliseconds, 0 or more")
         self.check_time()
         start = time.monotonic()
         left = ms
+        self.interrupt = False         # only stops a wait that is running now
         while left > 0 and not self.awake and not self.stopped:
+            if self.interrupt or self.wake_typed():
+                break
             nap = min(left, 50)
             time.sleep(nap / 1000)
             left -= nap
@@ -601,6 +836,10 @@ class Runtime:
             self.pipe(st[1], st[2], st[3], scopes)
         elif kind == "sleepy":
             self.sleep(self.eval(st[1], scopes))
+        elif kind == "sleep_stop":
+            self.interrupt = True      # nothing is waiting while this line runs
+        elif kind == "list_change":
+            self.change_list(*st[1:], scopes)
         elif kind == "wake":
             self.awake = True
         elif kind == "fs":
@@ -699,6 +938,22 @@ class Runtime:
                 raise LangError(0x06, "DIVIDE_BY_ZERO")
             except (OverflowError, ValueError):
                 raise bad_value("number out of range")
+        if k == "list":
+            return make_list([self.eval(i, scopes) for i in e[1]])
+        if k in ("list.get", "list.length"):
+            variables, name = self.find_list(e[1], scopes)
+            items = variables[name]
+            if k == "list.length":
+                return len(items)
+            return items[self.place(e[2], len(items) - 1, scopes)]
+        if k == "get":
+            return self.get(e[1], e[2], scopes)
+        if k == "sysdata":
+            if "sysdata" not in self.modules:
+                raise undefined('Sysdata (first use: get module "Sysdata")')
+            if e[1] not in SYSDATA:
+                raise undefined(f"Sysdata.{e[1]}")
+            return SYSDATA[e[1]]()
         if k == "input":
             return self.ask(self.eval(e[1], scopes))
         if k in STRING_OPS:
@@ -765,6 +1020,9 @@ class Runtime:
                 "ceil": math.ceil}[short](*args)
 
     def math(self, op, a, b):
+        if isinstance(a, list) or isinstance(b, list):
+            if not (op == "+" and (isinstance(a, str) or isinstance(b, str))):
+                raise bad_value(f"cannot use '{op}' on a list")
         if op == "+" and (isinstance(a, str) or isinstance(b, str)):
             return f"{a}{b}"
         if isinstance(a, str) or isinstance(b, str):

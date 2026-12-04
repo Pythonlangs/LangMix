@@ -80,6 +80,7 @@ math.round (a)
 Log (math.add (2, 3))""",
     "Wait": """sleepy (500)    wait 500 milliseconds
 sleepy.wake     skip all later sleeps
+sleepy.stop     (button) end the current wait
 
 Sleeping does not count towards TIMEOUT.""",
     "Text": """string.rmletter (x) {a}
@@ -107,6 +108,25 @@ set (s) {"I like sealions"}
 Log (WORD_COUNT)    prints 3
 
 You cannot set them.""",
+    "Lists": """set.list (a) {"x", "y"}
+list.add (0) {"first"}     latest list
+list.add (a, 1) {"z"}      named list
+list.overwrite (a, 0) {"new"}
+list.rm (a, 0)
+list.get (a, 0)
+list.length (a)
+
+Places start at 0.""",
+    "Get": """get module "Sysdata"
+Log (Sysdata.os)
+    os, python, machine, cpus,
+    date, time, folder
+
+get github "https://github.com/..."
+get repo        the LangMix repo
+
+Files go to the downloads folder.
+Nothing downloaded is run.""",
     "Errors": """0x01 SYNTAX_ERROR
 0x02 UNDEFINED_NAME
 0x03 BAD_VALUE
@@ -137,7 +157,8 @@ class Window:
         buttons.pack(side="top", fill="x")
         for i, (label, action) in enumerate((
                 ("Run", self.run), ("Check", self.check), ("Stop", self.stop),
-                ("Help", self.help), ("Open", self.open), ("Save", self.save))):
+                ("Help", self.help), ("Open", self.open), ("Save", self.save),
+                ("sleepy.stop", self.wake))):
             tk.Button(buttons, text=label, command=action).grid(
                 row=i // 3, column=i % 3, sticky="ew")
         for column in range(3):
@@ -291,6 +312,11 @@ class Window:
         if self.busy():
             self.runtime.stopped = True
             self.forget_question()
+
+    def wake(self):
+        """End the sleepy that is running now; the script carries on."""
+        if self.busy():
+            self.runtime.interrupt = True
 
     def help(self):
         page = tk.Toplevel(self.root)
