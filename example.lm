@@ -1,0 +1,42 @@
+"LangMix demo. Run: python3 langmix.py --sandbox example.lm"
+
+sdef greet(name) {
+    Log ("hi " + name) "prints hi"
+}
+greet("Bob")
+
+set (x) {37 mod 7}
+Log (x, OVERFLOW) "prints 2 5"
+
+if x > 5 {
+    Log ("big")
+} else {if x == 2 {
+    Log ("two")
+}} else {
+    Log ("other")
+}
+
+loop (2) { Log ("yo") }
+
+set (i) {0}
+loop.while (i < 100) {
+    set (i) {i + 1}
+    if i == 3 { loop.end }
+}
+Log (i)
+
+sealion (s)
+Log (s)
+Log (random.range(10), random.letter.range(a-z))
+
+set (id) {random.range(1000000)}
+set (dir) {"/demo" + id}
+system.create.dir (dir)
+set (a) {dir + "/a.txt"}
+set (b) {dir + "/b.txt"}
+system.create.data (a) {Hello}
+system.write (a) {Bye}
+system.move (a) (b)
+Log (system.read (b))
+
+end.epcode(0)

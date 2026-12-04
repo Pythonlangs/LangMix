@@ -6,7 +6,7 @@ A not-too-serious programming language written in Python 3. It's a strange mix o
 
 ```
 python3 langmix.py                     # opens the "Langmix > " prompt
-python3 langmix.py example.lm          # runs a file
+python3 langmix.py --sandbox example.lm # runs the demo
 python3 langmix.py --sandbox file.lm   # keeps file commands inside ./sandbox
 python3 langmix.py -no-timeout file.lm # turns off TIMEOUT
 ```
