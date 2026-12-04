@@ -80,7 +80,7 @@ def fits(v):
 
 def as_value(text):
     """Text that looks like a number becomes a number."""
-    if len(text) <= 1000 and re.fullmatch(r"-?\d+(\.\d+)?", text.strip()):
+    if len(text) <= 1000 and re.fullmatch(r"-?(0|[1-9]\d*)(\.\d+)?", text.strip()):
         t = text.strip()
         return float(t) if "." in t else int(t)
     return fits(text)
@@ -251,7 +251,10 @@ class Parser:
             self.expect("(")
             params = []
             while not self.eat(")"):
-                params.append(self.name())
+                param = self.name()
+                if param in GLOBALS:
+                    raise LangError(0x0d, "GLOBAL_VAR_OVERWRITE", param)
+                params.append(param)
                 self.eat(",")
             body.append((w, fname, params, self.block()))
         elif w == "if":
@@ -361,7 +364,9 @@ class Parser:
             try:
                 inner = self.cond()
                 self.expect(")")
-                return inner
+                if inner[0] != "lonely":   # "(x) > 2" is math, not a group
+                    return inner
+                self.i = start
             except LangError:
                 self.i = start
         left = self.expr()
@@ -404,7 +409,11 @@ class Parser:
         if m:
             self.i = m.end()
             t = m.group()
-            return ("lit", float(t) if "." in t else int(t))
+            if "." in t:
+                return ("lit", float(t))
+            if len(t) > 4000:
+                raise full_ram()
+            return ("lit", fits(int(t)))
         if self.eat("-"):
             return ("math", "-", ("lit", 0), self.primary())
         if self.eat("("):
@@ -516,6 +525,8 @@ class Runtime:
             nap = min(left, 50)
             time.sleep(nap / 1000)
             left -= nap
+        if self.stopped:
+            raise KeyboardInterrupt
         if self.deadline is not None:  # the timeout timer pauses while asleep
             self.deadline += time.monotonic() - start
 
@@ -746,8 +757,12 @@ class Runtime:
             if isinstance(n, int) and n >= 0 and math.isqrt(n) ** 2 == n:
                 return math.isqrt(n)
             return math.sqrt(n)
+        if short == "round":           # 2.5 -> 3, -2.5 -> -3
+            n = abs(args[0])
+            whole = math.floor(n) + (n - math.floor(n) >= 0.5)
+            return whole if args[0] >= 0 else -whole
         return {"min": min, "max": max, "abs": abs, "floor": math.floor,
-                "ceil": math.ceil, "round": round}[short](*args)
+                "ceil": math.ceil}[short](*args)
 
     def math(self, op, a, b):
         if op == "+" and (isinstance(a, str) or isinstance(b, str)):
@@ -955,7 +970,7 @@ def prompt(flags):
     def run_file(path):
         """A file runs on its own, so its 'end' keeps the prompt open."""
         try:
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8-sig") as f:
                 source = f.read()
         except (OSError, UnicodeError) as err:
             print(LangError(0x04, "FILE_ERROR", str(err)), file=sys.stderr)
@@ -991,7 +1006,8 @@ def prompt(flags):
             print("sandbox is on")
         else:
             start = time.monotonic()
-            if command.lower().startswith("run "):
+            is_run = command.lower().startswith("run ")
+            if is_run and not command[4:].lstrip().startswith("("):
                 run_file(command[4:].strip())
                 ended = False
             else:
@@ -1012,6 +1028,10 @@ if __name__ == "__main__":
     if len(args) != 1:
         print(__doc__)
         sys.exit(2)
-    with open(args[0], encoding="utf-8") as f:
-        sys.exit(execute(f.read(), "--sandbox" in flags,
-                         "-no-timeout" not in flags))
+    try:
+        with open(args[0], encoding="utf-8-sig") as f:
+            source = f.read()
+    except (OSError, UnicodeError) as err:
+        print(LangError(0x04, "FILE_ERROR", str(err)), file=sys.stderr)
+        sys.exit(4)
+    sys.exit(execute(source, "--sandbox" in flags, "-no-timeout" not in flags))

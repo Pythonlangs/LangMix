@@ -320,7 +320,7 @@ class Window:
         if not path:
             return
         try:
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8-sig") as f:
                 text = f.read()
         except (OSError, UnicodeError) as err:
             return self.show(f"cannot open: {err}\n")
