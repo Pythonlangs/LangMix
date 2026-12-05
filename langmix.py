@@ -10,10 +10,10 @@ Flags go before the file name and can be combined.
 """
 import base64
 import hashlib
+import importlib.util
 import io
 import math
 import os
-import platform
 import random
 import re
 import shutil
@@ -28,7 +28,7 @@ SEALION_NOISES = ["ARF ARF", "AUGH AUGH AUGH", "OW OW OW", "ORT ORT",
 GLOBALS = {"OVERFLOW", "WORD_COUNT"}
 RESERVED = {"set", "def", "sdef", "if", "else", "loop", "return", "end",
             "mod", "and", "or", "not", "inf", "Log", "sealion", "sleepy",
-            "input", "get"}
+            "input", "get", "modulelist"}
 MAX_DEPTH = 100
 MAX_CALLS = 1_000_000      # function calls before CPU_OVERLOAD
 MAX_STEPS = 33_554_432     # loop turns + calls before STEPS_TOO_MUCH
@@ -54,15 +54,8 @@ MAX_DOWNLOAD = 5_000_000   # bytes "get" will download or unpack
 ORIGINAL_REPO = "https://github.com/Pythonlangs/LangMix"
 GITHUB_HOSTS = ("github.com", "raw.githubusercontent.com", "codeload.github.com")
 LIST_OPS = ("list.add", "list.overwrite", "list.rm", "list.get", "list.length")
-SYSDATA = {
-    "os": platform.system,
-    "python": platform.python_version,
-    "machine": platform.machine,
-    "cpus": lambda: os.cpu_count() or 1,
-    "date": lambda: time.strftime("%Y-%m-%d"),
-    "time": lambda: time.strftime("%H:%M:%S"),
-    "folder": os.getcwd,
-}
+MODULE_FOLDER = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "modules")
 NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
 
 
@@ -152,7 +145,7 @@ def fetch(address):
                 raise LangError(0x05, "NOT_ALLOWED", "the link left GitHub")
             data = reply.read(MAX_DOWNLOAD + 1)
     except (OSError, ValueError) as err:
-        raise LangError(0x04, "FILE_ERROR", f"download failed: {err}")
+        raise LangError(0x0e, "NETWORK_ERROR", f"download failed: {err}")
     if len(data) > MAX_DOWNLOAD:
         raise full_ram()
     return data
@@ -198,6 +191,43 @@ def save_download(data, name, is_repo, folder):
         raise LangError(0x04, "FILE_ERROR", str(err))
 
 
+def load_module(name):
+    """Load modules/<name>.py and return its commands."""
+    if not re.fullmatch(r"[a-z0-9_]+", name):
+        raise bad_value("a module name uses letters, digits and _")
+    path = os.path.join(MODULE_FOLDER, name + ".py")
+    if not os.path.isfile(path):
+        raise undefined(f"module {name} (looked for {path})")
+    spec = importlib.util.spec_from_file_location("langmix_module_" + name, path)
+    module = importlib.util.module_from_spec(spec)
+    module.lm = sys.modules[__name__] if __name__ in sys.modules else SelfView()
+    try:
+        spec.loader.exec_module(module)
+        return dict(module.COMMANDS)
+    except LangError:
+        raise
+    except Exception as err:
+        raise bad_value(f"module {name} is broken: {err}")
+
+
+def module_list():
+    """Every module in the modules folder with its file size, one per line."""
+    try:
+        lines = [f"{entry.name[:-3]}  {entry.stat().st_size} bytes"
+                 for entry in os.scandir(MODULE_FOLDER)
+                 if entry.is_file()
+                 and re.fullmatch(r"[a-z0-9_]+\.py", entry.name)]
+    except OSError as err:
+        raise LangError(0x04, "FILE_ERROR", str(err))
+    return "\n".join(sorted(lines)) or "(no modules)"
+
+
+class SelfView:
+    """Stands in for this file when something else loaded it by its path."""
+    def __getattr__(self, name):
+        return globals()[name]
+
+
 class LoopEnd(Exception):
     pass
 
@@ -220,7 +250,7 @@ COMMANDS = {c.lower(): c for c in (
     "system.create.dir", "system.create.dir.data", "system.move",
     "random.range", "random.letter.range", "mod", "and", "or", "not", "inf",
     "OVERFLOW", "WORD_COUNT", "sleepy", "sleepy.wake", "input", *STRING_OPS, *MATH_OPS,
-    "set.list", "sleepy.stop", "get", *LIST_OPS)}
+    "set.list", "sleepy.stop", "get", "modulelist", *LIST_OPS)}
 
 
 class Parser:
@@ -429,6 +459,11 @@ class Parser:
             ms = self.expr()
             self.expect(")")
             body.append(("sleepy", ms))
+        elif w == "modulelist":
+            self.i += len(w)
+            if self.eat("("):
+                self.expect(")")
+            body.append(("modulelist",))
         elif w == "sleepy.stop":
             self.i += len(w)
             body.append(("sleep_stop",))
@@ -465,6 +500,20 @@ class Parser:
                 body.append(("expr", e))
         else:
             body.append(("expr", self.primary()))
+
+    def module_call(self, module, command):
+        if module == "http":           # URLs may be written without quotes
+            args = [self.raw("(", ")")]
+            if command in ("get", "post"):
+                args.append(self.raw("{", "}"))
+            return ("module", module, command, args, True)
+        args = []
+        if self.peek("("):
+            self.expect("(")
+            while not self.eat(")"):
+                args.append(self.expr())
+                self.eat(",")
+        return ("module", module, command, args, False)
 
     def list_target(self, w, needs_place):
         """(list, place) or just (place), which means the latest list."""
@@ -585,8 +634,6 @@ class Parser:
                 raise self.error('use get module "Sysdata", get github "link" or get repo')
             self.i += len(kind)
             return ("get", kind, None if kind == "repo" else self.expr())
-        if w.lower().startswith("sysdata."):
-            return ("sysdata", w.split(".", 1)[1].lower())
         if w == "system.read":
             return (w, self.raw("(", ")"))
         if w == "input":
@@ -621,6 +668,10 @@ class Parser:
             if kind != "raw" or not re.fullmatch(r"[A-Za-z]\s*-\s*[A-Za-z]", text):
                 raise self.error("use random.letter.range(a-z)")
             return ("letter", text[0], text[-1])
+        if w.count(".") == 1 and w.split(".")[0].lower() not in (
+                "system", "random", "string", "math", "list", "loop", "end",
+                "sleepy", "set"):
+            return self.module_call(*w.lower().split("."))
         if w == "Log" or self.peek("("):
             self.expect("(")
             args = []
@@ -646,7 +697,7 @@ class Runtime:
         self.latest = ""               # most recently updated value
         self.interrupt = False         # set to end the current sleepy
         self.stopped = False           # set by the window's Stop button
-        self.modules = set()
+        self.modules = {}              # name: commands
         self.last_list = None          # (variables, name) of the latest list
         self.pipes = []                # output being piped: [parts, length]
         self.sandbox = os.path.realpath("sandbox") if sandbox else None
@@ -718,10 +769,8 @@ class Runtime:
 
     def get(self, kind, argument, scopes):
         if kind == "module":
-            wanted = str(self.eval(argument, scopes))
-            if wanted.lower() != "sysdata":
-                raise undefined(f"module {wanted}")
-            self.modules.add("sysdata")
+            wanted = str(self.eval(argument, scopes)).lower()
+            self.modules[wanted] = load_module(wanted)
             return ""
         link = ORIGINAL_REPO if kind == "repo" else str(self.eval(argument, scopes))
         address, name, is_repo = github_address(link)
@@ -734,6 +783,28 @@ class Runtime:
             self.deadline += time.monotonic() - start
         self.call("Log", [saved], scopes)  # say where it went; nothing is run
         return saved
+
+    def use_module(self, name, command, args, is_raw, scopes):
+        if name not in self.modules:
+            raise undefined(f'{name}.{command} (first use: get module "{name}")')
+        function = self.modules[name].get(command)
+        if function is None:
+            raise undefined(f"{name}.{command}")
+        read = self.text if is_raw else self.eval
+        values = [read(a, scopes) for a in args]
+        self.check_time()
+        start = time.monotonic()
+        try:
+            result = function(*values)
+        except LangError:
+            raise
+        except Exception as err:
+            raise bad_value(f"{name}.{command} failed: {err}")
+        if is_raw and self.deadline is not None:   # waiting for websites
+            self.deadline += time.monotonic() - start
+        if isinstance(result, list):
+            return make_list(result)
+        return "" if result is None else fits(result)
 
     def wake_typed(self):
         """True if "sleepy.stop" was typed while a script sleeps in a terminal."""
@@ -836,6 +907,8 @@ class Runtime:
             self.pipe(st[1], st[2], st[3], scopes)
         elif kind == "sleepy":
             self.sleep(self.eval(st[1], scopes))
+        elif kind == "modulelist":
+            self.call("Log", [module_list()], scopes)
         elif kind == "sleep_stop":
             self.interrupt = True      # nothing is waiting while this line runs
         elif kind == "list_change":
@@ -948,12 +1021,8 @@ class Runtime:
             return items[self.place(e[2], len(items) - 1, scopes)]
         if k == "get":
             return self.get(e[1], e[2], scopes)
-        if k == "sysdata":
-            if "sysdata" not in self.modules:
-                raise undefined('Sysdata (first use: get module "Sysdata")')
-            if e[1] not in SYSDATA:
-                raise undefined(f"Sysdata.{e[1]}")
-            return SYSDATA[e[1]]()
+        if k == "module":
+            return self.use_module(*e[1:], scopes)
         if k == "input":
             return self.ask(self.eval(e[1], scopes))
         if k in STRING_OPS:

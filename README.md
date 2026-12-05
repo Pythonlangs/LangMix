@@ -79,7 +79,7 @@ Capitals don't matter in commands. They do matter in your own names.
 | `end` or `end.terminate` | Exits |
 | `end.epcode(7)` | Exits with an End Process Code (0 to 255) |
 
-File paths must be full paths. The only module is `Sysdata`.
+File paths must be full paths. Included modules are listed below.
 
 **Math:** `+ - * / mod`
 
@@ -129,6 +129,49 @@ get github "https://github.com/Pythonlangs/HBin_inpython"
 
 `get github` takes a link to a repository or a single file. Downloads go into a `downloads` folder, never overwrite anything and are never run automatically. Read downloaded code before running it.
 
+## Modules and HTTP
+
+Modules live in the `modules` folder next to `langmix.py`. Load one with `get module "name"`. `modulelist` prints every module and its size, one per line. Failed downloads and web requests give `0x0e` `NETWORK_ERROR`.
+
+```
+get module "http"
+http.code (https://example.com) > status
+Log (status)
+Log (http.get (500) {https://example.com})    "first 500 bytes"
+http.post (hello) {https://example.com} > reply
+Log (http.httpcp (https://example.com))       "can the website brew coffee? (418)"
+```
+
+To make your own, add `modules/name.py` (lowercase) with a `COMMANDS` dictionary:
+
+```python
+COMMANDS = {"double": lambda x: x * 2}
+```
+
+```
+get module "name"
+Log (name.double (4))
+```
+
+Modules are Python code with full access to your device, so only add ones you trust. Scripts using `http` can send data over the internet.
+
+## Included modules
+
+| Module | Commands |
+|---|---|
+| `sysdata` | `os`, `python`, `machine`, `cpus`, `date`, `time`, `folder` |
+| `http` | `get`, `post`, `code`, `httpcp` |
+| `toolbox` | `upper`, `lower`, `reverse`, `length`, `replace`, `split`, `pick`, `dice`, `password`, `start`, `stopwatch` |
+| `notes` | `save`, `add`, `read`, `delete`, `names`, `search`, `has` |
+
+```
+get module "notes"
+notes.save ("shop", "milk")
+Log (notes.read ("shop"))
+```
+
+Notes are saved as plain text in `notes.json` next to `langmix.py`.
+
 ## OVERFLOW
 
 `OVERFLOW` is a read-only global variable. `mod` adds one for every wrap (`37 mod 7` adds 5). A call nested more than 100 deep is skipped and adds 1.
@@ -159,3 +202,4 @@ Log (WORD_COUNT) "prints 3"
 | `0x0b` | `TIMEOUT` (over 10 seconds) |
 | `0x0c` | `STEPS_TOO_MUCH` (over 33,554,432 steps, can't be turned off) |
 | `0x0d` | `GLOBAL_VAR_OVERWRITE` |
+| `0x0e` | `NETWORK_ERROR` |

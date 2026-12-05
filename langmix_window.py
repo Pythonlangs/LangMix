@@ -127,6 +127,17 @@ get repo        the LangMix repo
 
 Files go to the downloads folder.
 Nothing downloaded is run.""",
+    "HTTP": """modulelist      all modules and sizes
+
+get module "http"
+
+http.get (1000) {https://example.com}
+    first 1000 bytes
+http.post (hello) {https://...}
+http.code (https://example.com)
+http.httpcp (https://example.com)
+
+Log (http.code (https://example.com))""",
     "Errors": """0x01 SYNTAX_ERROR
 0x02 UNDEFINED_NAME
 0x03 BAD_VALUE
@@ -139,7 +150,8 @@ Nothing downloaded is run.""",
 0x0a SEALION
 0x0b TIMEOUT
 0x0c STEPS_TOO_MUCH
-0x0d GLOBAL_VAR_OVERWRITE""",
+0x0d GLOBAL_VAR_OVERWRITE
+0x0e NETWORK_ERROR""",
 }
 
 START = 'set (name) {input ("Name? ")}\nLog ("hi " + name)\n'
@@ -152,6 +164,10 @@ class Window:
         self.runtime = None
         self.worker = None
         root.title("LangMix")
+        if not hasattr(sys, "getandroidapilevel"):    # a PC: open big enough
+            width = min(700, root.winfo_screenwidth())
+            height = min(820, root.winfo_screenheight() - 80)
+            root.geometry(f"{width}x{height}")
 
         buttons = tk.Frame(root)
         buttons.pack(side="top", fill="x")
