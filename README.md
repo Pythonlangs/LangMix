@@ -121,6 +121,7 @@ Ends a `sleepy` wait that is running now. A script can't run another line while 
 
 ```
 get module "Sysdata"
+Make sure you unzipped the **modules.zip**
 Log (Sysdata.os, Sysdata.date)    "also python, machine, cpus, time, folder"
 
 get repo                          "downloads the original LangMix repo"
